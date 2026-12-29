@@ -1,0 +1,95 @@
+namespace junction
+
+priv fn machine(r: Rules) -> verify.Spec<Junction, State, Act, verify.Exact<Junction, State>> {
+    verify.spec<Junction, State, Act>(Junction { rules: r })
+}
+
+test "the correct rules are safe, deadlock free and live over every reachable state" {
+    let sp = machine(Rules {})
+    let space = sp.explore(.{ name: "junction", deadlock: true })
+    assert space.states_len() == 160537
+    sp.liveness(space, .{ name: "junction" })
+}
+
+test "liveness needs strong fairness on driving: weak fairness lets a car stall for ever" {
+    let sp = machine(Rules {})
+    let space = sp.explore(.{ name: "junction", deadlock: true })
+    let weak = sp.try_liveness_of(space, every_waiter_crosses(), fairness(false), .{ name: "junction" })
+    assert weak is .Violated { witness: .Lasso { .. }, .. }
+}
+
+test "without the safety condition the shortest collision is eleven decisions, and it replays" {
+    let r = Rules { clear_before_revoke: false }
+    let found = machine(r).try_explore(.{ name: "junction", deadlock: true })
+    let .Violated { id, witness: .Trace { steps, .. }, .. } = found.verdict else { assert false; return }
+    assert id.op == "safety"
+    assert steps.len() == 11
+    let s = empty()
+    for i in 0..steps.len() {
+        assert collision(s) is .None
+        assert legal(r, s, steps[i])
+        s = apply(s, steps[i])
+    }
+    assert collision(s) is .Some(_)
+}
+
+test "the same eleven decisions are refused by the correct rules" {
+    let found = machine(Rules { clear_before_revoke: false }).try_explore(.{ name: "junction" })
+    let .Violated { witness: .Trace { steps, .. }, .. } = found.verdict else { assert false; return }
+    let s = empty()
+    let refused = false
+    for i in 0..steps.len() {
+        if !legal(Rules {}, s, steps[i]) {
+            refused = true
+            assert steps[i] is .Revoke(_)
+            break
+        }
+        s = apply(s, steps[i])
+    }
+    assert refused
+}
+
+test "reserving one zone at a time gridlocks" {
+    let found = machine(Rules { whole_route: false }).try_explore(.{ name: "junction", deadlock: true })
+    let .Violated { id, .. } = found.verdict else { assert false; return }
+    assert id.op == "deadlock"
+}
+
+test "without yielding the junction stays safe but a car can starve under the same fairness" {
+    let sp = machine(Rules { yield_to_earlier: false })
+    let space = sp.explore(.{ name: "junction", deadlock: true })
+    let live = sp.try_liveness(space, .{ name: "junction" })
+    assert live is .Violated { witness: .Lasso { .. }, .. }
+}
+
+test "the safety invariant is inductive over every typed state, and only with the condition" {
+    let good = induction(true)
+    assert good.typed == 234256
+    assert good.holding > 0
+    assert good.escapes == 0
+    assert good.unsafe_states == 0
+    assert invariant(Rules {}, empty())
+    assert induction(false).escapes > 0
+}
+
+test "every reachable state of the correct rules satisfies the invariant" {
+    let space = machine(Rules {}).explore(.{ name: "junction", deadlock: true })
+    for i in 0..space.states_len() {
+        let .Some(s) = space.get_cloned(i) else { assert false; return }
+        assert invariant(Rules {}, s)
+    }
+}
+
+test "act codes round trip" {
+    for i in 0u8..ACTS { assert act_code(act_of(i)) == i }
+}
+
+test "random runs of the correct rules never collide, even with many missed heartbeats" {
+    let t = campaign(Rules {}, 300_000, 100, 7, 0, 20_000)
+    assert t.collided == 0
+}
+
+test "random runs of the broken rules collide when heartbeats are often missed" {
+    let t = campaign(Rules { clear_before_revoke: false }, 300_000, 100, 7, 0, 20_000)
+    assert t.collided > 0
+}

@@ -1,0 +1,157 @@
+namespace junction
+
+// Random testing of the same model. One run starts from an empty junction and makes `steps`
+// decisions. Each decision is drawn uniformly from the moves that are possible (a new car at an
+// empty entrance, a grant, a drive, a revocation); a car that should drive misses its heartbeat
+// instead with probability `miss_ppm` in a million.
+
+pub struct Rng { priv x: u64 }
+
+/// SplitMix64: any seed is a good seed.
+@overflow(wrap)
+priv fn next(mut r: Rng) -> u64 {
+    r.x = r.x + 0x9E3779B97F4A7C15u64
+    let z = r.x
+    z = (z ^ (z >> 30u64)) * 0xBF58476D1CE4E5B9u64
+    z = (z ^ (z >> 27u64)) * 0x94D049BB133111EBu64
+    z ^ (z >> 31u64)
+}
+
+/// The generator for run `i` of a campaign, so that any single run can be replayed alone.
+@overflow(wrap)
+pub fn rng_for(seed: u64, i: u64) -> Rng { Rng { x: (seed + 1u64) * 0xD1342543DE82EF95u64 + i * 0x2545F4914F6CDD1Du64 } }
+
+/// The scheduler's choices in `s`: an arrival per empty entrance (its route drawn later), then every
+/// legal reserve, drive and revoke, as act codes. Answers how many it wrote.
+priv fn choices(r: Rules, s: State, mut out: [u8; 16]) -> u64 {
+    let n = 0u64
+    for c in 0u8..CARS {
+        if s.cars[c.to_u64()].phase is .Away { out[n] = c * 3u8; n += 1 }
+        if legal(r, s, .Reserve(c)) { out[n] = 12u8 + c; n += 1 }
+        if legal(r, s, .Drive(c)) { out[n] = 16u8 + c; n += 1 }
+        if legal(r, s, .Revoke(c)) { out[n] = 24u8 + c; n += 1 }
+    }
+    n
+}
+
+/// The next random act, or `None` when nobody can move.
+pub fn pick(r: Rules, s: State, miss_ppm: u64, mut g: Rng) -> Option<Act> {
+    let opts: [u8; 16] = [0u8; 16]
+    let n = choices(r, s, mut opts)
+    if n == 0 { return .None }
+    let code = opts[next(mut g) % n]
+    if code < 12u8 { return .Some(act_of(code + (next(mut g) % 3).to_u8())) }
+    if code >= 16u8 && code < 20u8 {
+        let miss = Act.Miss(code - 16u8)
+        if next(mut g) % 1_000_000 < miss_ppm && legal(r, s, miss) { return .Some(miss) }
+    }
+    .Some(act_of(code))
+}
+
+/// Runs one simulation; answers the step it collided at, from 1, or 0 when it never did.
+pub fn run_once(r: Rules, miss_ppm: u64, steps: u64, mut g: Rng) -> u64 {
+    let s = empty()
+    for i in 1..=steps {
+        let .Some(a) = pick(r, s, miss_ppm, mut g) else { return 0 }
+        s = apply(s, a)
+        if collision(s) is .Some(_) { return i }
+    }
+    0
+}
+
+/// How many of runs `from..from + runs` collided, and the first that did (`runs` when none).
+@derive(Copy)
+pub struct Tally { pub collided: u64, pub first: u64 }
+
+pub fn campaign(r: Rules, miss_ppm: u64, steps: u64, seed: u64, from: u64, runs: u64) -> Tally {
+    let t = Tally { collided: 0, first: runs }
+    for i in 0..runs {
+        let g = rng_for(seed, from + i)
+        if run_once(r, miss_ppm, steps, mut g) > 0 {
+            if t.collided == 0 { t.first = i }
+            t.collided += 1
+        }
+    }
+    t
+}
+
+// ── The exact chance of a collision ─────────────────────────────────────────────────────────────
+
+/// One transition of the scheduler's Markov chain. Its probability is `w`, times the chance of a
+/// good heartbeat (`kind` 1) or of a missed one (`kind` 2).
+@derive(Copy)
+priv struct Edge { to: u32, kind: u8, w: f64 }
+
+/// The scheduler's chain over every state it can reach. Collisions are absorbing and are state 0.
+pub struct Chain { priv off: Vec<u64>, priv edges: Vec<Edge> }
+
+pub fn Chain.states(c: Chain) -> u64 { c.off.len() - 1 }
+
+priv fn intern(mut ix: Map<State, u32>, mut all: Vec<State>, s: State) -> u32 {
+    if collision(s) is .Some(_) { return 0u32 }
+    if ix.lookup(s) is .Some(i) { return i }
+    let i = all.len().to_u32()
+    ix.insert(s, i)
+    all.push(s)
+    i
+}
+
+pub fn chain(r: Rules) -> Chain {
+    let ix: Map<State, u32> = Map.new()
+    // Slot 0 stands for "collided" and is never expanded.
+    let all: Vec<State> = [empty()]
+    let _ = intern(mut ix, mut all, empty())
+    let c = Chain { off: [0, 0], edges: [] }
+    let at = 1u64
+    while at < all.len() {
+        let s = all[at]
+        let opts: [u8; 16] = [0u8; 16]
+        let n = choices(r, s, mut opts)
+        for k in 0..n {
+            let code = opts[k]
+            let w = 1.0 / n.to_f64()
+            if code < 12u8 {
+                for route in 0u8..3u8 {
+                    let to = intern(mut ix, mut all, apply(s, act_of(code + route)))
+                    c.edges.push(Edge { to, kind: 0u8, w: w / 3.0 })
+                }
+            } else {
+                let miss = Act.Miss(code % 4u8)
+                let splits = code >= 16u8 && code < 20u8 && legal(r, s, miss)
+                let to = intern(mut ix, mut all, apply(s, act_of(code)))
+                c.edges.push(Edge { to, kind: if splits { 1u8 } else { 0u8 }, w })
+                if splits {
+                    let stalled = intern(mut ix, mut all, apply(s, miss))
+                    c.edges.push(Edge { to: stalled, kind: 2u8, w })
+                }
+            }
+        }
+        c.off.push(c.edges.len())
+        at += 1
+    }
+    c
+}
+
+/// The probability that one run of `steps` decisions collides: the distribution over all states is
+/// pushed forward one decision at a time. No sampling is involved.
+pub fn Chain.collision_chance(c: Chain, miss: f64, steps: u64) -> f64 {
+    let n = c.states()
+    let now: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    now[1] = 1.0
+    let hit = 0.0
+    for _step in 0..steps {
+        let then: Vec<f64> = Vec.filled<f64>(n, 0.0)
+        for i in 1..n {
+            let p = now[i]
+            if p > 0.0 {
+                for e in c.off[i]..c.off[i + 1] {
+                    let ed = c.edges[e]
+                    let q = if ed.kind == 0u8 { p * ed.w } else if ed.kind == 1u8 { p * ed.w * (1.0 - miss) } else { p * ed.w * miss }
+                    if ed.to == 0u32 { hit = hit + q } else { then[ed.to.to_u64()] = then[ed.to.to_u64()] + q }
+                }
+            }
+        }
+        now = then
+    }
+    hit
+}

@@ -1,0 +1,61 @@
+namespace junction
+
+/// What the inductive check saw.
+@derive(Copy)
+pub struct Induction {
+    /// Every combination of four cars that the types allow, reachable or not.
+    pub typed: u64,
+    /// Those that satisfy `invariant`.
+    pub holding: u64,
+    /// Every legal act out of them.
+    pub transitions: u64,
+    /// Transitions that leave the invariant. Zero is a proof.
+    pub escapes: u64,
+    /// States that satisfy the invariant and still have a collision. Zero is a proof.
+    pub unsafe_states: u64,
+}
+
+/// Every car, up to its missed count and its place in the queue: 22 of them.
+priv fn car_of(i: u8) -> Car {
+    if i == 0u8 { return Car {} }
+    if i <= 3u8 { return Car { phase: .Waiting, route: i } }
+    if i <= 6u8 { return Car { phase: .Cleared, route: i - 3u8, held: true } }
+    if i <= 9u8 { return Car { phase: .Cleared, route: i - 6u8, held: false } }
+    let k = (i - 10u8) % 6u8
+    let held = i < 16u8
+    let (route, at) = match k {
+        0u8 => (1u8, 0u8), 1u8 => (2u8, 0u8), 2u8 => (2u8, 1u8),
+        3u8 => (3u8, 0u8), 4u8 => (3u8, 1u8), _ => (3u8, 2u8),
+    }
+    Car { phase: .Inside, route, at, held }
+}
+
+priv const CAR_SHAPES: u8 = 22u8
+
+/// Proves safety by induction instead of by reachability: from EVERY typed state where the invariant
+/// holds, reachable or not, every legal act leads to a state where it holds.
+///
+/// The check uses `limit: 0` and no yielding, which makes `Revoke` legal at once and `Reserve` legal
+/// in any queue order. That allows every transition the protocol has at any limit and under any queue
+/// discipline, and the invariant reads neither the missed count nor the queue. So one pass covers
+/// every heartbeat limit, not only the 3 the reachability check uses.
+pub fn induction(clear_before_revoke: bool) -> Induction {
+    let r = Rules { limit: 0u8, clear_before_revoke, yield_to_earlier: false }
+    let t = Induction { typed: 0, holding: 0, transitions: 0, escapes: 0, unsafe_states: 0 }
+    for a in 0u8..CAR_SHAPES { for b in 0u8..CAR_SHAPES { for c in 0u8..CAR_SHAPES { for d in 0u8..CAR_SHAPES {
+        let s = State { cars: [car_of(a), car_of(b), car_of(c), car_of(d)] }
+        t.typed += 1
+        if invariant(r, s) {
+            t.holding += 1
+            if collision(s) is .Some(_) { t.unsafe_states += 1 }
+            for i in 0u8..ACTS {
+                let act = act_of(i)
+                if legal(r, s, act) {
+                    t.transitions += 1
+                    if !invariant(r, apply(s, act)) { t.escapes += 1 }
+                }
+            }
+        }
+    } } } }
+    t
+}

@@ -1,0 +1,70 @@
+namespace junction
+
+/// The junction as a machine for `verify`: `rules` is its only configuration.
+@derive(Copy)
+pub struct Junction { pub rules: Rules = Rules {} }
+
+impl verify.Model<State, Act> for Junction {
+    fn init(_m: Self, mut out: Vec<State>) { out.push(empty()) }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) {
+        for i in 0u8..ACTS {
+            let a = act_of(i)
+            if legal(m.rules, s, a) { out.push(a) }
+        }
+    }
+    fn step(m: Self, s: State, a: Act) -> Option<State> {
+        if legal(m.rules, s, a) { .Some(apply(s, a)) } else { .None }
+    }
+    fn check(m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if collision(s) is .Some(_) { broken.push(verify.FailureId.invariant("safety", .Custom("collision"))) }
+        if gridlock(m.rules, s) { broken.push(verify.FailureId.invariant("deadlock", .Custom("gridlock"))) }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Pred { IsWaiting { car: u8 }, HasCrossed { car: u8 } }
+
+@derive(Copy, Eq)
+pub enum Law { Grant { car: u8 }, Move { car: u8 } }
+
+impl verify.Temporal<State, Act, Pred, Law> for Junction {
+    fn holds(_m: Self, p: Pred, s: State) -> bool {
+        match p {
+            .IsWaiting(c) => s.cars[c.to_u64()].phase is .Waiting,
+            .HasCrossed(c) => s.cars[c.to_u64()].phase is .Away,
+        }
+    }
+    fn law(_m: Self, a: Act) -> Option<Law> {
+        match a {
+            .Reserve(c) => .Some(Law.Grant(c)),
+            .Drive(c) => .Some(Law.Move(c)),
+            _ => .None,
+        }
+    }
+    fn law_bit(_m: Self, l: Law) -> u8 {
+        match l { .Grant(c) => c, .Move(c) => 4u8 + c }
+    }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for p in every_waiter_crosses() { props.push(p) }
+        for f in fairness(true) { fair.push(f) }
+    }
+}
+
+/// LIVENESS: for every car, waiting leads to having crossed.
+pub fn every_waiter_crosses() -> Vec<verify.Property<Pred>> {
+    let v: Vec<verify.Property<Pred>> = []
+    for c in 0u8..CARS { v.push(.LeadsTo { trigger: Pred.IsWaiting(c), response: Pred.HasCrossed(c) }) }
+    v
+}
+
+/// The fairness assumptions. Weak on granting: a reservation that stays grantable is granted. On
+/// driving, `strong` says a car that is cleared again and again eventually goes; the weak form lets
+/// it stall, lose its reservation and queue again for ever.
+pub fn fairness(strong: bool) -> Vec<verify.Fairness<Law>> {
+    let v: Vec<verify.Fairness<Law>> = []
+    for c in 0u8..CARS {
+        v.push(.Weak { law: Law.Grant(c) })
+        if strong { v.push(.Strong { law: Law.Move(c) }) } else { v.push(.Weak { law: Law.Move(c) }) }
+    }
+    v
+}

@@ -1,0 +1,9 @@
+/// `junction`: an intersection with no traffic lights, modelled once and then simulated, model
+/// checked and drawn from that one model.
+Package {
+    name: "junction"
+    version: "0.1.0"
+    entry: "junction.main"
+    deps: [Dep { name: "verify", source: .Blood }]
+    ffi: Ffi { symbols: ["jx_*"] }
+}

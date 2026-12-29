@@ -1,0 +1,261 @@
+namespace junction
+
+// The junction is a square of four conflict zones, numbered 0..3. Car `c` comes from entrance `c`
+// (0 north, 1 east, 2 south, 3 west), enters at zone `c`, and drives on the right, so it meets the
+// zones in the order c, c-1, c-2 (mod 4):
+//
+//            north 0
+//          +----+----+
+//          | z0 | z1 |  east 1
+//   west 3 +----+----+
+//          | z3 | z2 |
+//          +----+----+
+//               south 2
+//
+// A right turn uses one zone, straight on uses two, a left turn uses three.
+
+pub const CARS: u8 = 4u8
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Phase {
+    /// Not at the junction.
+    Away,
+    /// At the stop line, asking for a reservation.
+    Waiting,
+    /// At the stop line, holding a reservation.
+    Cleared,
+    /// Physically in a conflict zone.
+    Inside,
+}
+
+/// One entrance and the car at it.
+@derive(Copy, Eq, Hash)
+pub struct Car {
+    pub phase: Phase = Phase.Away,
+    /// Zones the route crosses: 1 right, 2 straight, 3 left. 0 while away.
+    pub route: u8 = 0u8,
+    /// Which zone of its route the car is in, from 0. Only meaningful `Inside`.
+    pub at: u8 = 0u8,
+    /// Heartbeats missed in a row since the car last moved.
+    pub missed: u8 = 0u8,
+    /// Whether the junction still honours the car's reservation.
+    pub held: bool = false,
+    /// Place in the queue, from 1. 0 unless `Waiting`.
+    pub place: u8 = 0u8,
+}
+
+@derive(Copy, Eq, Hash)
+pub struct State { pub cars: [Car; 4] }
+
+/// The protocol's configuration. `correct()` turns every condition on; each `false` removes one.
+@derive(Copy, Eq)
+pub struct Rules {
+    /// Missed heartbeats in a row after which a reservation may be revoked.
+    pub limit: u8 = 3u8,
+    /// SAFETY CONDITION. Never revoke the reservation of a car that is physically inside.
+    pub clear_before_revoke: bool = true,
+    /// DEADLOCK CONDITION. Reserve the whole route at once, not one zone at a time.
+    pub whole_route: bool = true,
+    /// LIVENESS CONDITION. Yield to every earlier waiter whose route crosses yours.
+    pub yield_to_earlier: bool = true,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Act {
+    /// The environment: a car turns up wanting `route`.
+    Arrive { car: u8, route: u8 },
+    /// The junction grants a reservation.
+    Reserve { car: u8 },
+    /// The car moves on by one zone, or out.
+    Drive { car: u8 },
+    /// The environment: the car stalls or its message is lost.
+    Miss { car: u8 },
+    /// The junction gives up on a silent car and revokes its reservation.
+    Revoke { car: u8 },
+}
+
+pub fn empty() -> State { State { cars: [Car {}, Car {}, Car {}, Car {}] } }
+
+/// The zone that is step `k` of the route from entrance `c`.
+pub fn zone(c: u8, k: u8) -> u8 { (c + 4u8 - k) % 4u8 }
+
+priv fn bit(c: u8, k: u8) -> u8 { 1u8 << zone(c, k) }
+
+/// Every zone on the route, as a mask.
+pub fn route_mask(c: u8, route: u8) -> u8 {
+    let m = 0u8
+    for k in 0u8..route { m = m | bit(c, k) }
+    m
+}
+
+/// The zones the junction believes are taken by car `c`.
+pub fn reserved(r: Rules, c: u8, car: Car) -> u8 {
+    if !car.held { return 0u8 }
+    let first = if car.phase is .Inside { car.at } else { 0u8 }
+    // One zone at a time, a car holds only the zone it is in or about to enter.
+    let end = if r.whole_route { car.route } else { first + 1u8 }
+    let m = 0u8
+    for k in first..end { m = m | bit(c, k) }
+    m
+}
+
+/// The zone car `c` really occupies, as a mask. This is physics, not bookkeeping.
+pub fn occupied(c: u8, car: Car) -> u8 {
+    if car.phase is .Inside { bit(c, car.at) } else { 0u8 }
+}
+
+priv fn reserved_by_others(r: Rules, s: State, c: u8) -> u8 {
+    let m = 0u8
+    for o in 0u8..CARS { if o != c { m = m | reserved(r, o, s.cars[o.to_u64()]) } }
+    m
+}
+
+priv fn earlier_waiter_crosses(s: State, c: u8) -> bool {
+    let me = s.cars[c.to_u64()]
+    let mine = route_mask(c, me.route)
+    for o in 0u8..CARS {
+        let other = s.cars[o.to_u64()]
+        if other.phase is .Waiting && other.place < me.place && (route_mask(o, other.route) & mine) != 0u8 {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether the rules allow `a` in `s`. Every guard of the protocol is in this one function.
+pub fn legal(r: Rules, s: State, a: Act) -> bool {
+    match a {
+        .Arrive { car, route } => car < CARS && route >= 1u8 && route <= 3u8 && s.cars[car.to_u64()].phase is .Away,
+        .Reserve(c) => {
+            if c >= CARS { return false }
+            let me = s.cars[c.to_u64()]
+            if !(me.phase is .Waiting) { return false }
+            let want = if r.whole_route { route_mask(c, me.route) } else { bit(c, 0u8) }
+            (reserved_by_others(r, s, c) & want) == 0u8 && !(r.yield_to_earlier && earlier_waiter_crosses(s, c))
+        },
+        .Drive(c) => {
+            if c >= CARS { return false }
+            let me = s.cars[c.to_u64()]
+            if me.phase is .Cleared { return true }
+            if !(me.phase is .Inside) { return false }
+            // With the whole route reserved the way ahead is the car's own, so it does not ask again.
+            r.whole_route || me.at + 1u8 >= me.route || (reserved_by_others(r, s, c) & bit(c, me.at + 1u8)) == 0u8
+        },
+        .Miss(c) => c < CARS && s.cars[c.to_u64()].held && s.cars[c.to_u64()].missed < r.limit,
+        .Revoke(c) => {
+            if c >= CARS { return false }
+            let me = s.cars[c.to_u64()]
+            let silent = me.held && me.missed >= r.limit
+            // The one line the "break" button removes.
+            silent && (me.phase is .Cleared || !r.clear_before_revoke)
+        },
+    }
+}
+
+priv fn waiting(s: State) -> u8 {
+    let n = 0u8
+    for c in s.cars { if c.phase is .Waiting { n += 1u8 } }
+    n
+}
+
+/// The state `a` leads to. The caller has checked `legal`.
+pub fn apply(s: State, a: Act) -> State {
+    let n = s
+    match a {
+        .Arrive { car, route } => {
+            n.cars[car.to_u64()] = Car { phase: .Waiting, route, place: waiting(s) + 1u8 }
+        },
+        .Reserve(c) => {
+            let me = s.cars[c.to_u64()]
+            for o in 0u64..4u64 {
+                if n.cars[o].place > me.place { n.cars[o].place = n.cars[o].place - 1u8 }
+            }
+            n.cars[c.to_u64()] = Car { phase: .Cleared, route: me.route, held: true }
+        },
+        .Drive(c) => {
+            let me = s.cars[c.to_u64()]
+            n.cars[c.to_u64()] = if me.phase is .Cleared {
+                Car { phase: .Inside, route: me.route, held: me.held }
+            } else if me.at + 1u8 < me.route {
+                Car { phase: .Inside, route: me.route, at: me.at + 1u8, held: me.held }
+            } else {
+                Car {}
+            }
+        },
+        .Miss(c) => { n.cars[c.to_u64()].missed = s.cars[c.to_u64()].missed + 1u8 },
+        .Revoke(c) => {
+            let me = s.cars[c.to_u64()]
+            n.cars[c.to_u64()] = if me.phase is .Cleared {
+                // Still at the line: back of the queue.
+                Car { phase: .Waiting, route: me.route, place: waiting(s) + 1u8 }
+            } else {
+                // Still in the box, but the junction now believes its zones are free.
+                Car { phase: .Inside, route: me.route, at: me.at }
+            }
+        },
+    }
+    n
+}
+
+/// The act numbered `i` of 0..28: arrivals 0..12 (car * 3 + route - 1), then Reserve, Drive, Miss
+/// and Revoke, four each.
+pub fn act_of(i: u8) -> Act {
+    if i < 12u8 { return Act.Arrive { car: i / 3u8, route: i % 3u8 + 1u8 } }
+    let c = (i - 12u8) % 4u8
+    match (i - 12u8) / 4u8 {
+        0u8 => Act.Reserve(c),
+        1u8 => Act.Drive(c),
+        2u8 => Act.Miss(c),
+        _ => Act.Revoke(c),
+    }
+}
+
+pub fn act_code(a: Act) -> u8 {
+    match a {
+        .Arrive { car, route } => car * 3u8 + route - 1u8,
+        .Reserve(c) => 12u8 + c,
+        .Drive(c) => 16u8 + c,
+        .Miss(c) => 20u8 + c,
+        .Revoke(c) => 24u8 + c,
+    }
+}
+
+pub const ACTS: u8 = 28u8
+
+/// SAFETY, negated: the first zone two cars are in at once.
+pub fn collision(s: State) -> Option<u8> {
+    let seen = 0u8
+    for c in 0u8..CARS {
+        let o = occupied(c, s.cars[c.to_u64()])
+        if (seen & o) != 0u8 { return .Some(zone(c, s.cars[c.to_u64()].at)) }
+        seen = seen | o
+    }
+    .None
+}
+
+/// DEADLOCK FREEDOM, negated: somebody is at the junction and nobody there can do anything. New
+/// arrivals and missed heartbeats do not count as progress, and neither can end such a state.
+pub fn gridlock(r: Rules, s: State) -> bool {
+    let present = false
+    for c in 0u8..CARS {
+        if !(s.cars[c.to_u64()].phase is .Away) { present = true }
+        if legal(r, s, .Reserve(c)) || legal(r, s, .Drive(c)) || legal(r, s, .Revoke(c)) { return false }
+    }
+    present
+}
+
+/// The inductive invariant behind the safety proof: a cleared car holds its reservation, every car
+/// inside a zone holds a reservation for it, and no zone is reserved twice. The last two together
+/// imply that no zone is occupied twice.
+pub fn invariant(r: Rules, s: State) -> bool {
+    let taken = 0u8
+    for c in 0u8..CARS {
+        let car = s.cars[c.to_u64()]
+        let mine = reserved(r, c, car)
+        if car.phase is .Cleared && !car.held { return false }
+        if (occupied(c, car) & mine) != occupied(c, car) { return false }
+        if (taken & mine) != 0u8 { return false }
+        taken = taken | mine
+    }
+    true
+}

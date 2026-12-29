@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A million successful tests. One fatal bug.</title>
+<meta name="claude:search" content="Interactive explainer of an autonomous road junction with no traffic lights, modelled and model checked in the Blood language. Remove the safety rule, watch the checker's shortest collision replay step by step, run a million random simulations in the browser, read the proof, and save the animation as a GIF. Flat black, white, yellow and blue blocks.">
+<style>
+@font-face{font-family:Haffer;src:url(fonts/Haffer-Regular.otf);font-weight:400;font-display:swap}
+@font-face{font-family:Haffer;src:url(fonts/Haffer-Medium.otf);font-weight:500;font-display:swap}
+@font-face{font-family:Haffer;src:url(fonts/Haffer-SemiBold.otf);font-weight:600;font-display:swap}
+:root{color-scheme:light;--black:#000;--white:#fff;--grey:#f2f2f2;--yellow:#fc0;--blue:#94c2ff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--white);color:var(--black);font:400 18px/1.45 Haffer,Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,p,ol,ul,dl,dd,figure{margin:0;padding:0}
+h1{font-size:clamp(40px,5.2vw,76px);line-height:.98;font-weight:600;letter-spacing:-.02em;text-wrap:balance}
+h2{font-size:clamp(32px,4vw,48px);line-height:1.05;font-weight:400;letter-spacing:-.01em;text-wrap:balance;max-width:20em}
+h3{font-size:28px;line-height:1.2;font-weight:500}
+b,strong{font-weight:600}
+section{padding:clamp(48px,8vw,96px) clamp(16px,5vw,96px)}
+section>.in{max-width:1240px;margin:0 auto}
+section p{max-width:36em}
+.black{background:var(--black);color:var(--white)}.grey{background:var(--grey)}.blue{background:var(--blue)}
+button{font:600 16px/1.2 Haffer,Inter,system-ui,sans-serif;min-height:48px;padding:12px 24px;border:0;border-radius:0;background:var(--black);color:var(--white);cursor:pointer}
+button.signal{background:var(--yellow);color:var(--black)}
+button.quiet{background:var(--grey);color:var(--black)}
+.black button{background:var(--white);color:var(--black)}
+button:disabled{background:var(--grey);color:var(--black);cursor:default}
+:focus-visible{outline:2px solid var(--black);outline-offset:2px}.black :focus-visible{outline-color:var(--yellow)}
+.row{display:flex;flex-wrap:wrap}
+
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,min(58vw,100vh))}
+.hero.broken h1{font-size:clamp(28px,2.6vw,36px);line-height:1.05}.hero.broken .words{gap:16px}
+.words{padding:clamp(24px,4vw,56px);display:flex;flex-direction:column;gap:24px;align-items:flex-start}
+.words p{max-width:30em}
+.scene{background:var(--grey)}
+.scene canvas{display:block;width:100%;aspect-ratio:1;position:sticky;top:0}
+.rule{border-top:1px solid;padding-top:12px;width:100%}
+.rule .t{font-size:22px;line-height:1.3;font-weight:500}
+.rule.off .t{text-decoration:line-through;text-decoration-thickness:2px}
+.label{font-size:14px;line-height:1.3;font-weight:600}
+#say{min-height:2.9em}
+#steps{list-style:none;width:100%;font-size:16px;line-height:1.3}
+#steps button{display:flex;gap:12px;width:100%;min-height:30px;padding:4px 10px;text-align:left;font-weight:400;font-size:16px;background:none;color:inherit}
+#steps button span:first-child{width:1.4em;flex:none;font-variant-numeric:tabular-nums}
+#steps button.now{background:var(--black);color:var(--white)}
+#steps button.now.hit{background:var(--yellow);color:var(--black);font-weight:600}
+[hidden]{display:none!important}
+
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:48px 32px;margin-top:48px}
+.three article{display:flex;flex-direction:column;gap:16px;align-items:flex-start}
+.three article button{margin-top:auto}
+.math{font-size:20px;font-weight:500;border-top:1px solid;padding-top:12px;width:100%}
+.big{font-size:clamp(56px,9vw,120px);line-height:.95;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.lab{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:48px;margin-top:48px}
+.lab>div{display:flex;flex-direction:column;gap:20px;align-items:flex-start}
+.track{width:100%;height:16px;background:var(--white)}.track i{display:block;height:100%;width:0;background:var(--black)}
+fieldset{border:0;margin:0;padding:0}legend{padding:0 0 8px;font-weight:600;font-size:14px}
+.seg label{display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;background:var(--white);cursor:pointer;font-size:16px;font-weight:500}
+.seg input{position:absolute;opacity:0}
+.seg label:has(:checked){background:var(--black);color:var(--white)}
+.seg label:has(:focus-visible){outline:2px solid;outline-offset:2px}
+#bars{width:100%;font-size:16px;font-variant-numeric:tabular-nums}
+#bars div{display:grid;grid-template-columns:7.2em minmax(0,1fr) 4.4em;gap:12px;align-items:center;min-height:36px}
+#bars i{display:block;height:24px;background:var(--black)}
+#bars .on i{background:var(--yellow)}#bars .on{font-weight:600}
+#bars span:last-child{text-align:right}
+.find{margin-top:48px}
+.find>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr) minmax(0,1.1fr);gap:12px 32px;border-top:1px solid;padding:24px 0}
+.find h3{font-size:22px}.find .fig{font-size:40px;line-height:1;font-weight:600;letter-spacing:-.01em}
+.proof{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:48px;margin-top:48px}
+.proof ol,.proof ul{padding-left:1.3em}.proof li{margin-bottom:12px;max-width:34em}
+.proof h3{margin-bottom:16px}
+.take{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,420px);gap:48px;align-items:start}
+.take>div{display:flex;flex-direction:column;gap:24px;align-items:flex-start}
+.take img,.take canvas{display:block;width:100%;height:auto;aspect-ratio:1}
+@media(max-width:900px){
+ .hero{grid-template-columns:minmax(0,1fr);min-height:0}.scene{order:-1;position:sticky;top:0;z-index:1}.scene canvas{width:min(100%,52vh);margin:auto}
+ .three,.lab,.proof,.take,.find>div{grid-template-columns:minmax(0,1fr)}
+}
+</style>
+</head>
+<body>
+<main>
+<div class="hero" id="hero">
+  <div class="words">
+    <h1>A million successful tests. One fatal bug.</h1>
+    <p id="intro">A junction with four entrances and no traffic lights. Each car reserves the zones it needs, then drives. Blue zones are reserved.</p>
+    <div class="rule" id="rule"><p class="label" id="ruleName">Safety condition</p><p class="t" id="ruleText"></p></div>
+    <div class="row">
+      <button class="signal" id="break">Break the system</button>
+      <button id="fix" hidden>Put the rule back</button>
+      <button class="quiet" id="replay" hidden>Replay</button>
+      <button class="quiet" id="free" hidden>Let traffic run</button>
+    </div>
+    <p id="say" role="status"></p>
+    <ol id="steps" hidden></ol>
+  </div>
+  <div class="scene"><canvas id="scene" role="img" aria-label="Four-way junction seen from above, with cars crossing"></canvas></div>
+</div>
+
+<section class="black"><div class="in">
+  <h2>Three properties, stated before any test is run</h2>
+  <div class="three">
+    <article><h3>Safety</h3><p>No two cars are in the same conflict zone at the same time.</p>
+      <p class="math">□ ∀ i ≠ j inside : zone(i) ≠ zone(j)</p>
+      <p>It rests on one condition: a car inside the junction keeps its reservation, even if it goes silent.</p>
+      <button data-break="6">Remove it</button></article>
+    <article><h3>Deadlock freedom</h3><p>The junction never reaches a state where cars are present and none of them can ever move.</p>
+      <p class="math">□ (cars present ⇒ some car can act)</p>
+      <p>It rests on one condition: a car reserves its whole route at once, not one zone at a time.</p>
+      <button data-break="5">Remove it</button></article>
+    <article><h3>Liveness</h3><p>Every waiting car eventually crosses, if grants are weakly fair and driving is strongly fair.</p>
+      <p class="math">waiting(i) ⤳ crossed(i)</p>
+      <p>It rests on one condition: a car yields to every earlier car whose route crosses its own.</p>
+      <button data-break="3">Remove it</button></article>
+  </div>
+</div></section>
+
+<section class="grey"><div class="in">
+  <h2>Can a million simulations miss the bug? Run them.</h2>
+  <div class="lab">
+    <div>
+      <p>The safety rule is gone. Each run makes 100 random decisions from an empty junction. A crash needs a car to miss three heartbeats in a row inside the junction, and another car to arrive in its place.</p>
+      <fieldset class="seg"><legend>How often a heartbeat is missed</legend><div class="row">
+        <label><input type="radio" name="ppm" id="ppm1" value="1000" checked>1 in 1,000</label><label><input type="radio" name="ppm" id="ppm2" value="10000">1 in 100</label><label><input type="radio" name="ppm" id="ppm3" value="100000">1 in 10</label></div></fieldset>
+      <button id="run">Run a million simulations</button>
+      <div><p class="big" id="found">0</p><p id="ran">collisions. Nothing has run yet.</p></div>
+      <div class="track"><i id="bar"></i></div>
+    </div>
+    <div>
+      <h3>Chance that a million runs see nothing</h3>
+      <div id="bars"></div>
+      <p>These are calculated, not sampled. Blood follows the probability of all <span data-f="chain"></span> states through 100 decisions.</p>
+    </div>
+  </div>
+</div></section>
+
+<section><div class="in">
+  <h2>What each method could tell us</h2>
+  <div class="find">
+    <div><h3>1 million random simulations</h3><p class="fig"><span data-f="missed"></span> collisions</p><p>Yes, the bug can escape. We ran ten separate campaigns of a million at 1 miss in 1,000. None found it. One crash is expected every <span data-f="every"></span> million runs.</p></div>
+    <div><h3>Exhaustive model checking</h3><p class="fig"><span data-f="trace"></span> decisions</p><p>Yes, it finds the crash, and it is the shortest one there is. Rare and common states cost the checker the same.</p></div>
+    <div><h3>Corrected algorithm</h3><p class="fig"><span data-f="states"></span> states</p><p>Yes. Every reachable state is safe and free of deadlock, and every waiting car crosses under the fairness above.</p></div>
+  </div>
+  <p style="margin-top:24px">Random testing is not useless here. Make heartbeats fail 1 time in 10 and it finds the crash at once. But you have to suspect the fault before you can turn it up.</p>
+</div></section>
+
+<section class="grey"><div class="in">
+  <h2>Why it is safe, without counting states</h2>
+  <div class="proof">
+    <div><h3>The argument</h3><ol>
+      <li><strong>Claim.</strong> A car inside a zone holds a reservation for it, and no zone is reserved twice. So no zone is occupied twice.</li>
+      <li><strong>Start.</strong> The junction is empty. The claim holds.</li>
+      <li><strong>Reserve</strong> only takes zones that nobody has reserved.</li>
+      <li><strong>Drive</strong> moves a car along its own reserved route and frees the zone behind it.</li>
+      <li><strong>Revoke</strong> only touches a car still at the stop line. It occupies nothing. This is the step that fails when the rule is removed.</li>
+      <li>Arrivals and missed heartbeats change no reservation.</li>
+    </ol></div>
+    <div><h3>Checked by machine</h3>
+      <p>Blood tests that step from all <span data-f="holding"></span> configurations where the claim holds, reachable or not. Of <span data-f="moves"></span> possible moves, <span data-f="escapes"></span> break it. Without the rule, <span data-f="badescapes"></span> do. The check ignores the queue and the heartbeat limit, so safety holds for any limit, not only three.</p>
+      <h3 style="margin-top:32px">What this does not prove</h3>
+      <ul><li>It covers the model: four entrances, one car at each, four zones, one decision at a time.</li>
+      <li>Cars trust their reservations. A real car would also brake for what it sees.</li>
+      <li>Liveness and deadlock freedom are checked at a limit of three heartbeats.</li>
+      <li>Blood is pre-alpha. The result is as good as its checker.</li></ul></div>
+  </div>
+</div></section>
+
+<section class="blue"><div class="in take">
+  <div><h2>Keep the crash as a GIF</h2>
+    <p>The film is drawn from the counterexample the checker has just found, then encoded here in your browser.</p>
+    <div class="row"><button id="gif">Make the GIF</button><button class="signal" id="save" hidden>Save it</button></div>
+    <p id="gifSay" role="status"></p></div>
+  <img id="gifImg" alt="Animated film of the collision, step by step" hidden>
+</div></section>
+</main>
+<script src="engine.js"></script>
+<script src="junction.js"></script>
+<script src="gif.js"></script>
+<script src="film.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

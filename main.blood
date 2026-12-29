@@ -1,0 +1,49 @@
+namespace junction
+
+priv fn say(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$s\n")? }
+
+priv const RUNS: u64 = 1_000_000
+priv const STEPS: u64 = 100
+
+/// One independent part of the experiment, as JSON lines, so `run-experiment.sh` can run them side by side:
+/// `check correct|no_safety|no_whole_route|no_yield`, `induction`, `chance`, or `campaign MISS_PPM SEED`.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let a = std.os.args()
+    let part = if a.len() > 0 { a[0].clone() } else { "" }
+    let broken = Rules { clear_before_revoke: false }
+    if part == "check" && a.len() == 2 {
+        let r = if a[1] == "no_safety" { broken }
+            else if a[1] == "no_whole_route" { Rules { whole_route: false } }
+            else if a[1] == "no_yield" { Rules { yield_to_earlier: false } }
+            else if a[1] == "correct" { Rules {} }
+            else { return 2 }
+        say("{\"check\":\"${a[1]}\",\"result\":${check_json(r)}}")?
+        return 0
+    }
+    if part == "induction" {
+        for keep in [true, false] {
+            let i = induction(keep)
+            say("{\"induction\":$keep,\"typed\":${i.typed},\"holding\":${i.holding},\"transitions\":${i.transitions},\"escapes\":${i.escapes},\"unsafe\":${i.unsafe_states}}")?
+        }
+        return 0
+    }
+    if part == "chance" {
+        let c = chain(broken)
+        say("{\"chain_states\":${c.states()}}")?
+        let ppms: [u64; 9] = [100, 300, 1000, 2000, 3000, 5000, 10000, 30000, 100000]
+        for ppm in ppms {
+            let p = c.collision_chance(ppm.to_f64() / 1000000.0, STEPS)
+            say("{\"exact\":{\"miss_ppm\":$ppm,\"chance_per_run\":$p}}")?
+        }
+        return 0
+    }
+    if part == "campaign" && a.len() == 3 {
+        let ppm = std.num.parse_u64(a[1]) ?? 0
+        let seed = std.num.parse_u64(a[2]) ?? 0
+        let t = campaign(broken, ppm, STEPS, seed, 0, RUNS)
+        say("{\"campaign\":{\"miss_ppm\":$ppm,\"seed\":$seed,\"runs\":$RUNS,\"collided\":${t.collided},\"first\":${t.first}}}")?
+        return 0
+    }
+    std.sys.Stdio.eprintln("usage: junction check NAME | induction | chance | campaign MISS_PPM SEED")
+    2
+}

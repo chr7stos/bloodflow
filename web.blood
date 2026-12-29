@@ -1,0 +1,90 @@
+namespace junction
+
+// The browser's door to the model: a state crosses as 24 bytes, six a car, and rules as three bits
+// (1 clear before revoke, 2 whole route, 4 yield to earlier).
+
+priv fn rules_of(bits: u32) -> Rules {
+    Rules { clear_before_revoke: (bits & 1u32) != 0u32, whole_route: (bits & 2u32) != 0u32, yield_to_earlier: (bits & 4u32) != 0u32 }
+}
+
+priv fn load(b: [u8]) -> State {
+    let s = empty()
+    for c in 0u64..4u64 {
+        let o = c * 6
+        s.cars[c] = Car {
+            phase: match b[o] { 0u8 => Phase.Away, 1u8 => Phase.Waiting, 2u8 => Phase.Cleared, _ => Phase.Inside },
+            route: b[o + 1], at: b[o + 2], missed: b[o + 3], held: b[o + 4] != 0u8, place: b[o + 5],
+        }
+    }
+    s
+}
+
+priv fn store(s: State, mut b: [u8]) {
+    for c in 0u64..4u64 {
+        let o = c * 6
+        let car = s.cars[c]
+        b[o] = match car.phase { .Away => 0u8, .Waiting => 1u8, .Cleared => 2u8, .Inside => 3u8 }
+        b[o + 1] = car.route
+        b[o + 2] = car.at
+        b[o + 3] = car.missed
+        b[o + 4] = if car.held { 1u8 } else { 0u8 }
+        b[o + 5] = car.place
+    }
+}
+
+/// Applies act `code`. Answers 0 when the rules refuse it (the state is untouched), 1 when it was
+/// taken, and 2 + z when it was taken and two cars are now in zone z.
+@export("jx_step")
+pub fn jx_step(mut state: [u8], rules: u32, code: u32) -> u32 {
+    let s = load(state)
+    let a = act_of(code.to_u8())
+    if !legal(rules_of(rules), s, a) { return 0u32 }
+    let n = apply(s, a)
+    store(n, mut state)
+    match collision(n) { .Some(z) => 2u32 + z.to_u32(), .None => 1u32 }
+}
+
+/// The random scheduler's next act in `state`, or 99 when nobody can move.
+@export("jx_pick")
+pub fn jx_pick(state: [u8], rules: u32, miss_ppm: u32, seed: u32) -> u32 {
+    let g = rng_for(seed.to_u64(), 0)
+    match pick(rules_of(rules), load(state), miss_ppm.to_u64(), mut g) {
+        .Some(a) => act_code(a).to_u32(),
+        .None => 99u32,
+    }
+}
+
+/// The zones car `car` has reserved, as a mask.
+@export("jx_reserved")
+pub fn jx_reserved(state: [u8], rules: u32, car: u32) -> u32 {
+    let s = load(state)
+    reserved(rules_of(rules), car.to_u8(), s.cars[car.to_u64()]).to_u32()
+}
+
+/// Random runs `from..from + runs` of a campaign; answers how many collided.
+@export("jx_campaign")
+pub fn jx_campaign(rules: u32, miss_ppm: u32, steps: u32, seed: u32, from: u32, runs: u32) -> u32 {
+    campaign(rules_of(rules), miss_ppm.to_u64(), steps.to_u64(), seed.to_u64(), from.to_u64(), runs.to_u64()).collided.to_u32()
+}
+
+/// The model checker's answer for `rules` as JSON in `out`; answers its length, or 0 when it does
+/// not fit.
+@export("jx_check")
+pub fn jx_check(rules: u32, mut out: [u8]) -> u32 {
+    let text = std.bytes.of_str(check_json(rules_of(rules)))
+    if text.len() > out.len() { return 0u32 }
+    for i in 0..text.len() { out[i] = text[i] }
+    text.len().to_u32()
+}
+
+/// Keeps every export alive: a cdylib holds only what its root reaches.
+@export("jx_root")
+pub fn web_root(flag: u32) -> u32 {
+    if flag == 1u32 {
+        let b: [u8; 24] = [0u8; 24]
+        let o: [u8; 4] = [0u8; 4]
+        return jx_step(mut b, 7u32, 0u32) + jx_pick(b, 7u32, 0u32, 1u32) + jx_reserved(b, 7u32, 0u32)
+            + jx_campaign(7u32, 0u32, 1u32, 1u32, 0u32, 1u32) + jx_check(7u32, mut o)
+    }
+    0u32
+}

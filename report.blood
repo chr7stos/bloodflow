@@ -1,0 +1,52 @@
+namespace junction
+
+priv fn push_acts(mut out: str, name: str, acts: Vec<Act>) {
+    out.push(",\"$name\":[")
+    for i in 0..acts.len() {
+        if i > 0 { out.push(",") }
+        out.push("${act_code(acts[i])}")
+    }
+    out.push("]")
+}
+
+/// A verdict as one JSON object. Acts are written as their `act_code`.
+pub fn verdict_json(p: verify.Proof<Act>) -> str {
+    let out = ""
+    match p {
+        .Proved { stats: .Graph { states, edges, depth, sccs, fair, .. } } => {
+            out.push("{\"verdict\":\"proved\",\"states\":$states,\"edges\":$edges,\"depth\":$depth,\"components\":$sccs,\"fair\":$fair}")
+        },
+        .Violated { id, witness, .. } => {
+            out.push("{\"verdict\":\"violated\",\"property\":\"${id.op}\",\"kind\":\"${id.kind.text()}\"")
+            match witness {
+                .Trace { steps, .. } => push_acts(mut out, "steps", steps),
+                .Lasso { stem, cycle, .. } => {
+                    push_acts(mut out, "stem", stem)
+                    push_acts(mut out, "cycle", cycle)
+                },
+                _ => {},
+            }
+            out.push("}")
+        },
+        .Unknown { detail, .. } => { out.push("{\"verdict\":\"unknown\",\"detail\":\"$detail\"}") },
+        _ => { out.push("{\"verdict\":\"unfinished\"}") },
+    }
+    out
+}
+
+/// Every question about one set of rules, answered by exhaustive search: safety and deadlock first,
+/// then, when the whole graph was walked, liveness under strong and under weak fairness.
+pub fn check_json(r: Rules) -> str {
+    let sp = verify.spec<Junction, State, Act>(Junction { rules: r })
+    let found = sp.try_explore(.{ name: "junction", deadlock: true })
+    let out = "{\"seen\":${found.space.states_len()},\"explore\":${verdict_json(found.verdict)}"
+    if found.space.is_exhausted() {
+        for strong in [true, false] {
+            let live = sp.try_liveness_of(found.space, every_waiter_crosses(), fairness(strong), .{ name: "junction" })
+            let name = if strong { "live_strong" } else { "live_weak" }
+            out.push(",\"$name\":${verdict_json(live)}")
+        }
+    }
+    out.push("}")
+    out
+}
