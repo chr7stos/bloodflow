@@ -68,3 +68,13 @@ node web/make-gif.mjs      # the film, through headless Chrome
 The page follows the Ribbon design language. Its typeface, Haffer, is licensed and not included here. Without it the page and
 the GIF fall back to Inter or the system font. If you have a licence, put `Haffer-Regular.otf`, `Haffer-Medium.otf` and
 `Haffer-SemiBold.otf` in `web/fonts/`.
+
+## Do you bleed?
+
+![Animation: a caped figure holds an armoured knight in the rain and asks "Do you bleed?". The knight says it passed a million tests. A scan of 99,761 states cracks its armour in eleven steps](do-you-bleed/do-you-bleed.gif)
+
+A short fan-made film about the same result, with original characters. It is not an official Blood advert.
+[Watch it with sound](do-you-bleed/do-you-bleed.mp4).
+
+To play it live, open `do-you-bleed/film.html`. To render the video and the GIF again, run `node do-you-bleed/make.mjs`,
+which needs Node, Google Chrome and ffmpeg.
